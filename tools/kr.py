@@ -85,9 +85,27 @@ def instance(cp, u):
         xr, xa = XREF, XALLO
     out = []
     for ct, cr, cb in zip(L['thin'], L['regular'], L['black']):
-        out.append(_despike([(xa + (lerp3(a[0], b[0], c[0], u) - xr) * S, YALLO + (lerp3(a[1], b[1], c[1], u) - YREF) * S, b[2][0])
-                             for a, b, c in zip(ct, cr, cb)]))
+        out.append(_unzero(_despike([(xa + (lerp3(a[0], b[0], c[0], u) - xr) * S, YALLO + (lerp3(a[1], b[1], c[1], u) - YREF) * S, b[2][0])
+                                     for a, b, c in zip(ct, cr, cb)])))
     return out
+
+
+def _unzero(c):
+    """a straight piece that shrinks to nothing at this weight (two nodes meeting at the tip of a leg) is laid along
+    the segment after it, so the corner keeps one clear turn and its rounding runs on through the node"""
+    segs = segments(c); m = len(segs)
+    on = [i for i in range(len(c)) if c[i][2] != 'o']
+    out = None
+    for k, sg in enumerate(segs):
+        if sg[0] != 'L' or math.dist(sg[1], sg[2]) >= 0.5: continue
+        nx = segs[(k + 1) % m]
+        if _seg_len(nx) < 4.0: continue
+        d = _tan_out(nx)
+        idx = on[(k + 1) % len(on)]
+        if out is None: out = list(c)
+        x, y, t = out[idx]
+        out[idx] = (x + d[0] * 0.75, y + d[1] * 0.75, t)
+    return out or c
 
 
 def _despike(c):
@@ -620,7 +638,7 @@ def _land_ends(inst):
                     if d > need:
                         need = d; partner = b
                         # each corner just deep enough: the hidden end lies along the stroke it rests on
-                        seat = (max(lim - dep[0], 0.0), max(lim - dep[-1], 0.0))
+                        seat = (max(lim - dep[0], 0.0), max(lim - dep[-1], 0.0)); seat_dep = dep
                 if partner is not None:
                     landed = [(partner, -1, 0.0)]
             if partner is None or need > 0.8 * tA: continue
@@ -638,7 +656,14 @@ def _land_ends(inst):
             ok = True
             # a piece that stays inside the stroke it lands in cannot show
             vis = piece.difference(polys[partner].buffer(-0.5))
+            # the longer stroke goes into the other one: what shows is at most the gap it fills, never a wider stroke
+            if vis.area > 0.35 * piece.area + 4.0: ok = False
+            # and what shows lies along the old end: the gap it closes, not a tab poking past the other stroke
+            gap_ = (max(0.0, -min(seat_dep)) if seat else max(3.0, 0.06 * tA)) + 2.0
+            if vis.difference(endline.buffer(gap_)).area > 4.0: ok = False
+            if seat and not all(polys[partner].buffer(-1.0).contains(Point(q)) for q in (qa, qb)): ok = False
             for b in solid:
+                if not ok: break
                 if vis.area < 4.0: break
                 if b in (a, partner): continue
                 dnow = polys[b].distance(polys[a])
@@ -726,11 +751,17 @@ def _analyse_master(cp, u, inst=None):
             A.append(k)
         # the hidden corner of such an end is rounded like the one that shows: the stroke keeps the outline
         # of a whole rounded end where it runs into the other stroke
+        Oc = None
         for i in range(n):
             k = A[i]
             if k is None or k[0] != 'cap' or len(k) < 4: continue
             j = (i + 1) % n if k[1] == 'out' else (i - 1) % n
-            if A[j] is None and cs[j]: A[j] = ('cap', 'in' if k[1] == 'out' else 'out', k[2], 'far')
+            if A[j] is None and cs[j]:
+                # not where the corner sits on another stroke's edge: there it makes an inner corner, kept sharp
+                Vj = segs[j][-1]
+                if Oc is None: Oc = unary_union([ink[o] for o in ink if o != ci]).boundary
+                if Oc.distance(Point(Vj)) < max(3.0, 0.03 * t): continue
+                A[j] = ('cap', 'in' if k[1] == 'out' else 'out', k[2], 'far')
         # a corner of this stroke that another stroke's end was drawn back to: rounded as an outer corner
         G['conv'][ci] = cs; G['A'][ci] = A; G['smooth'][ci] = sm
     # corners where a stroke end lands on another stroke stay merged: no terminal rounding on their hidden side
@@ -795,7 +826,10 @@ def _clamp(G, ci, E):
             if sm[far] and n > 3: lim = l + 0.5 * _seg_len(beyond)
             elif cv[far]: lim = l
             else: lim = 0.92 * l
-        if eo + ei > lim and eo + ei > 0:
+        # two roundings that leave a sliver of straight edge between them meet in one point instead: a piece of a
+        # few units comes out of the integer grid with a facet at each end
+        snug = E[i] and E[j] and segs[j][0] == 'L' and 0.0 < lim - (eo + ei) < 4.0
+        if (eo + ei > lim or snug) and eo + ei > 0:
             f = lim / (eo + ei)
             # the whole corner shrinks, not just its side on this edge, so it keeps its shape
             if E[i]:
@@ -881,7 +915,7 @@ def _flush(O, V, d, inward, L):
     for s in (3.0, 8.0, 15.0):
         if s > L - 1.0: break
         p = (V[0] + d[0] * s, V[1] + d[1] * s)
-        if B.distance(Point(p)) > 0.8: return False
+        if B.distance(Point(p)) > 1.5: return False
         if not O.contains(Point(p[0] + inward[0] * 2.0, p[1] + inward[1] * 2.0)): return False
     return True
 
@@ -907,6 +941,21 @@ def _chamfers(G, ext, rond):
         osharp = prep(O.buffer(0.6)); onear = prep(O.buffer(3.0))
         oround_g = unary_union([rp[j] for j in ink if j != ci])
         oround = prep(oround_g.buffer(0.05))
+        def _cover(i):
+            """a straight cut of corner i from where each of its edges first runs under the others' rounded ink"""
+            j = (i + 1) % n
+            es = []
+            for s_, from_end, other in ((segs[i], True, ext[ci][i - 1]), (segs[j], False, ext[ci][j])):
+                l = _seg_len(s_)
+                used = (other[1] if from_end else other[0]) if other else 0.0
+                lim = min(l - used, 1.5 * t)
+                d = 0.5; hit = False
+                while d < lim:
+                    if oround.contains(Point(_seg_at(s_, d, from_end))): hit = True; break
+                    d += 1.0
+                if not hit: return None
+                es.append(max(min(d + 0.5, lim), 1.0))
+            return es + [0.0, 0.0]
         for i in cand:
             V = segs[i][-1]
             if not osharp.contains(Point(V)): continue
@@ -922,19 +971,9 @@ def _chamfers(G, ext, rond):
             if flush:
                 # flush with the other's outline: even a sliver of the corner past its rounding shows as a step
                 if oround_g.distance(Point(V)) <= 0.05: continue
-                es = []; ok = True
-                for s_, from_end, other in ((segs[i], True, ext[ci][i - 1]), (segs[j], False, ext[ci][j])):
-                    l = _seg_len(s_)
-                    used = (other[1] if from_end else other[0]) if other else 0.0
-                    lim = min(l - used, 1.5 * t)
-                    d = 0.5; hit = False
-                    while d < lim:
-                        if oround.contains(Point(_seg_at(s_, d, from_end))): hit = True; break
-                        d += 1.0
-                    if not hit: ok = False; break
-                    es.append(min(d + 0.5, lim))
-                if ok:
-                    add[(ci, i)] = [max(es[0], 1.0), max(es[1], 1.0), 0.0, 0.0]; STATS['chamfer'] += 1
+                es = _cover(i)
+                if es:
+                    add[(ci, i)] = es; STATS['chamfer'] += 1
                     continue
             if (ci, i) in G['buried'] and not exposed:
                 continue                       # a corner another stroke's end was carried onto: stays hidden
@@ -951,7 +990,7 @@ def _chamfers(G, ext, rond):
                 # both corners of the end rest on strokes (a tick or a leg joining a stroke, a stem landing across
                 # two): a merge, not an end that hangs off; keep it hidden, trimmed if the other's rounding lays it bare
                 if exposed:
-                    add[(ci, i)] = [1.0, 1.0, 0.0, 0.0]; STATS['chamfer'] += 1
+                    add[(ci, i)] = _cover(i) or [1.0, 1.0, 0.0, 0.0]; STATS['chamfer'] += 1
                 continue
             if not exposed:
                 # would the rounding show? the cut-off corner reaches out of the other strokes
@@ -962,6 +1001,7 @@ def _chamfers(G, ext, rond):
     # the other corner of an end that keeps its own rounding gets the same terminal rounding
     for (ci, k), (side, w) in pair.items():
         if (ci, k) in add: continue
+        if ext[ci][k] is not None and ext[ci][k][2] is None: continue      # a shared tip keeps its one arc
         e = _cap_at(G['segs'][ci], k, 'in' if side == 'out' else 'out', w, rond)
         if ext[ci][k] is not None or G['conv'][ci][k]:
             add[(ci, k)] = e
@@ -969,6 +1009,35 @@ def _chamfers(G, ext, rond):
     for (ci, i), e in add.items():
         ext[ci][i] = e; touched.add(ci)
     for ci in touched: _clamp(G, ci, ext[ci])
+
+
+def _clamp_visible(G, ext):
+    """a rounded corner may not reach past the point where its edge runs into another stroke: beyond it the edge
+    is hidden, and an arc reaching there lays bare the other strokes' corners. The corner shrinks as a whole."""
+    ink = G['ink']
+    if len(ink) < 2: return
+    for ci in ink:
+        E = ext[ci]
+        if not any(e and e[2] is not None and e[2] > 0 for e in E): continue
+        O = prep(unary_union([ink[j] for j in ink if j != ci]).buffer(-0.5))
+        segs = G['segs'][ci]; n = len(segs)
+        A = G['A'][ci]
+        for i, e in enumerate(E):
+            if not e or e[2] is None or e[2] <= 0: continue
+            if A[i] and A[i][0] == 'shared': continue          # a tip shared with another stroke runs along it
+            V = segs[i][-1]
+            if O.contains(Point(V)): continue
+            f = 1.0
+            for s_, from_end, ee in ((segs[i], True, e[0]), (segs[(i + 1) % n], False, e[1])):
+                L = min(ee, _seg_len(s_))
+                d = 2.0
+                while d < L:
+                    if O.contains(Point(_seg_at(s_, d, from_end))):
+                        f = min(f, max(d - 1.0, 0.0) / ee); break
+                    d += 2.0
+            if f < 0.999:
+                e[0] *= f; e[1] *= f
+                if f < 0.05: E[i] = None
 
 
 def _mix(terms):
@@ -1045,6 +1114,7 @@ def build(cp):
     E[(3, 2)] = _combine(Gs[3], [(1.0, E[(3, 1)]), (1.0, E[(1, 2)]), (-1.0, E[(1, 1)])], 79.0)
     for mi in (0, 1, 3):
         for ri in (1, 2):
+            _clamp_visible(Gs[mi], E[(mi, ri)])
             _chamfers(Gs[mi], E[(mi, ri)], RONDS[ri])
     for ri in (1, 2):
         Eb = _blend(Gs[1], E[(1, ri)], Gs[3], E[(3, ri)], Gs[2], W700)
@@ -1065,6 +1135,7 @@ def build(cp):
                     Eb[ci][i] = list(eo)
             _clamp(Gs[2], ci, Eb[ci])
         # corners still sharp that the blended rounding of a neighbour lays bare
+        _clamp_visible(Gs[2], Eb)
         _chamfers(Gs[2], Eb, RONDS[ri])
         E[(2, ri)] = Eb
     LAST_E.clear(); LAST_E[cp] = (Gs, E)
