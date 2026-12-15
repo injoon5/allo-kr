@@ -1040,6 +1040,320 @@ def _clamp_visible(G, ext):
                 if f < 0.05: E[i] = None
 
 
+KISS = []
+LAST_SINKS = {}
+KISS_F = 0.06
+KISS_MIN = 10.0
+SINK = True
+KISS_MODE = 'nudge'  # where rounding leaves a pinch: nudge (auto, then the least shortening) / auto (join only what the source joins) / sink / keep / pinch
+NUDGE_MAX = 0.08   # the most a grazing stem is drawn back, as a share of its width: below notice
+NUDGES = []
+STEPS = []
+KISS_GRAZE = 0.16   # source overlap, as a share of the stroke it rests in, below which the contact reads as a graze
+KISS_BOX = 1.6
+KISS_ON = True     # off: no kiss pass at all, every corner-to-corner pair joined with square corners (the .join glyphs)
+PARTS = []         # pairs the kiss pass parted, in this build: (c1, c2)
+END_SHORT = False
+
+
+def _end_edges(sg, k):
+    """the edge at corner k that is the stroke's end: the shorter of the two, so a squat stroke's long side
+    (the short upright of ㄴ in 권) is not taken for an end"""
+    n = len(sg)
+    es = [((k + 1) % n, sg[(k + 1) % n]), ((k - 1) % n, sg[k])]
+    la, lb = _chord(es[0][1]), _chord(es[1][1])
+    if not END_SHORT or abs(la - lb) < 1.0: return es
+    return [es[0]] if la < lb else [es[1]]
+
+
+def _square(sg, k):
+    """corner k is square and its sides upright and level: rounding a slanted kiss (the legs of ㅈ in 앉)
+    in place leaves an S-shaped lobe, not a rounded step"""
+    n = len(sg)
+    if sg[k][0] != 'L' or sg[(k + 1) % n][0] != 'L': return False
+    d1 = _tan_in(sg[k]); d2 = _tan_out(sg[(k + 1) % n])
+    if abs(d1[0] * d2[0] + d1[1] * d2[1]) > 0.17: return False
+    return all(min(abs(d[0]), abs(d[1])) < 0.17 * math.hypot(*d) for d in (d1, d2))
+
+
+def _grazes(P, O, A, B):
+    """O reaches into P across the edge A-B without coming out the far side: P rests on it. A stroke that runs
+    right through P across that edge (the foot of ㄴ under its upright) is one P grows out of."""
+    nx, ny = -(B[1] - A[1]), B[0] - A[0]
+    L = math.hypot(nx, ny)
+    if L < 1e-6: return True
+    nx /= L; ny /= L
+    d0 = A[0] * nx + A[1] * ny
+    pr = lambda g: [(x * nx + y * ny) - d0 for x, y in g.exterior.coords]
+    pc = pr(P)
+    if max(pc) < -min(pc): pc = [-v for v in pc]; sgn = -1
+    else: sgn = 1
+    X = P.intersection(O)
+    if X.is_empty: return True
+    gs = getattr(X, 'geoms', [X])
+    px = [sgn * v for g in gs if hasattr(g, 'exterior') for v in pr(g)]
+    return bool(px) and max(px) < 0.95 * max(pc)
+
+
+def _sink(G, c, k, o, dd=None):
+    """stroke c, whose corner k rests in stroke o, carried on along its own length until its end sits halfway
+    into o. Only a straight end (corner k and its end partner, both on straight sides) moves, and only if the
+    longer stroke touches nothing new and its end stays inside o. -> (c, {point index: (x, y)}) or None"""
+    sg = G['segs'][c]; n = len(sg); t = G['th'][c]
+    ends = [(q, e) for q, e in _end_edges(sg, k) if e[0] == 'L' and _chord(e) <= 1.6 * t and G['conv'][c][q]]
+    if not ends: return None
+    # only a stroke coming down onto the one below it (a vowel's stem onto the final): carried sideways, a
+    # bar would fuse a vowel into the consonant beside it. So the end is the edge whose side runs downward,
+    # even where a squat stem is wider than it is tall
+    pick = None
+    for q, _ in sorted(ends, key=lambda qe: _chord(qe[1])):
+        side = sg[k] if q == (k + 1) % n else sg[(k + 1) % n]
+        if side[0] != 'L': continue
+        K = sg[k][-1]
+        far = side[1] if side[2] == K else side[2]
+        ux, uy = K[0] - far[0], K[1] - far[1]; L = math.hypot(ux, uy)
+        if L < 1e-6 or uy / L > -0.95: continue
+        pick = (q, ux / L, uy / L); break
+    if pick is None: return None
+    q, ux, uy = pick
+    Q = sg[q][-1]
+    O = G['ink'][o]
+    big = 4000.0
+    ray = LineString([(K[0] - ux * big, K[1] - uy * big), (K[0] + ux * big, K[1] + uy * big)])
+    X = ray.intersection(O)
+    if X.is_empty: return None
+    proj = lambda p: (p[0] - K[0]) * ux + (p[1] - K[1]) * uy
+    pieces = [g for g in getattr(X, 'geoms', [X]) if g.length > 0]
+    span = None
+    for g in pieces:
+        a, b = sorted(proj(p) for p in g.coords)
+        if a - 1.0 <= 0.0 <= b + 1.0: span = (a, b)
+    if span is None: return None
+    # K halfway through o: through its thickness, not down its length when o is an upright
+    d = span[0] + 0.5 * min(span[1] - span[0], G['th'][o])
+    if dd is None and d < 1.0: return None
+    side_q = sg[(q + 1) % n] if q == (k + 1) % n else sg[q]
+    if side_q[0] != 'L': return None
+    inst = G['inst'][c]
+    on = [i for i in range(len(inst)) if inst[i][2] != 'o']
+    def idx(P):
+        for i in on:
+            if abs(inst[i][0] - P[0]) < 1e-6 and abs(inst[i][1] - P[1]) < 1e-6: return i
+        return None
+    ik, iq = idx(K), idx(Q)
+    if ik is None or iq is None: return None
+    P0 = G['ink'][c]
+    room = max(12.0, 0.12 * t)
+    near = {oo: P0.distance(Po) for oo, Po in G['ink'].items() if oo not in (c, o)}
+
+    def moved(dd):
+        nw = {ik: (K[0] + ux * dd, K[1] + uy * dd), iq: (Q[0] + ux * dd, Q[1] + uy * dd)}
+        pts = [nw.get(i, inst[i][:2]) for i in range(len(inst))]
+        return nw, _poly(flat([(x, y, inst[i][2]) for i, (x, y) in enumerate(pts)], 12))
+
+    def clear(P2):
+        # touches nothing new, and comes no nearer to any other stroke than it was or than a clear gap
+        for oo, Po in G['ink'].items():
+            if oo in (c, o): continue
+            if near[oo] < 0.5:
+                if P2.intersection(Po).area > P0.intersection(Po).area + 1.0: return False
+            elif P2.distance(Po) < min(near[oo], room): return False
+        return True
+    if dd is not None: return (c, moved(dd)[0], dd, -span[0] / max(1.0, min(span[1] - span[0], G['th'][o])))
+    new, P2 = moved(d)
+    if not clear(P2):
+        # as deep as the strokes around allow; a join that is not decisive is no better than the graze
+        lo, hi = 0.0, d
+        for _ in range(14):
+            mid = 0.5 * (lo + hi)
+            if clear(moved(mid)[1]): lo = mid
+            else: hi = mid
+        if lo - span[0] < 0.3 * min(span[1] - span[0], G['th'][o]): return None
+        d = lo; new, P2 = moved(d)
+    return (c, new, d, -span[0] / max(1.0, min(span[1] - span[0], G['th'][o])))
+
+
+def _kiss(G, ext, rond):
+    """two strokes that only overlap corner to corner (the stem of ㅜ resting on the corner of ㄹ): both corners
+    are rounded like any free corner, in place. Where that leaves the strokes apart they part; where they still
+    touch at a pinch, they join for good: one stroke is sunk into the other (_sink). -> the sinks, for build"""
+    gap_f = KISS_F
+    sinks = []
+    ink = G['ink']
+    if len(ink) < 2 or rond <= 0 or not KISS_ON: return sinks
+    ids = sorted(ink)
+    for a in range(len(ids)):
+        for b in range(a + 1, len(ids)):
+            ci, cj = ids[a], ids[b]
+            P, Q = ink[ci], ink[cj]
+            if not P.intersects(Q): continue
+            X = P.intersection(Q)
+            t = min(G['th'][ci], G['th'][cj])
+            if X.area <= 0 or X.area > 0.35 * t * t: continue
+            # a corner of each stroke inside the other, at opposite corners of the overlap
+            Vs = []
+            for c, o in ((ci, Q), (cj, P)):
+                sg = G['segs'][c]
+                hit = [k for k in range(len(sg)) if G['conv'][c][k] and o.contains(Point(sg[k][-1]))
+                       and o.exterior.distance(Point(sg[k][-1])) > 1.0 and _square(sg, k)]
+                if len(hit) != 1: break
+                Vs.append((c, hit[0]))
+            if len(Vs) != 2: continue
+            # an end that rests on strokes at both corners (a stem landing across two) is a landing, not a kiss
+            landed = False
+            for c, k in Vs:
+                sg = G['segs'][c]; n = len(sg)
+                for q, edge in _end_edges(sg, k):
+                    # 1.6t, as for a cap: a squat stem (ㅜ under the bar in 묽 at Black) is wider than it is tall
+                    if not (edge[0] == 'L' and _chord(edge) <= 1.6 * G['th'][c] and G['conv'][c][q]): continue
+                    Wq = Point(sg[q][-1])
+                    for o in ink:
+                        # resting on a stroke it only grazes; not the stroke it grows out of
+                        if (o != c and ink[o].distance(Wq) < 1.0 and ink[c].intersection(ink[o]).area < 0.35 * t * t
+                                and _grazes(ink[c], ink[o], sg[k][-1], sg[q][-1])):
+                            landed = True
+            if landed: continue
+            (c1, k1), (c2, k2) = Vs
+            # nothing else of either stroke inside the other: the whole overlap is the corner box
+            V1 = G['segs'][c1][k1][-1]; V2 = G['segs'][c2][k2][-1]
+            if X.area > KISS_BOX * abs((V1[0] - V2[0]) * (V1[1] - V2[1])) + 10.0: continue
+            trial = {c: [list(e) if e else None for e in ext[c]] for c in (c1, c2)}
+            pairs = []
+            for c, k in Vs:
+                trial[c][k] = _match_rounding(G, ext, c, k, rond)
+                _clamp(G, c, trial[c])
+            rp = {}
+            for c in (c1, c2):
+                st = tuple('C' if e else 0 for e in trial[c])
+                rp[c] = _poly(flat_ops(round_contour(G['inst'][c], st, trial[c]), 16))
+            gap = rp[c1].distance(rp[c2])
+            KISS.append((round(gap, 1), round(t), rond, id(G)))
+            if gap >= max(KISS_MIN, gap_f * t):
+                for c in (c1, c2): ext[c] = trial[c]
+                PARTS.append((c1, c2))
+                continue
+            # rounded, they would still touch at a pinch: join them for good instead, one stroke sunk into
+            # the other. Neither corner of the join is rounded; if no stroke can sink safely, it stays as drawn.
+            mode = KISS_MODE
+            if mode == 'pinch':
+                for c in (c1, c2): ext[c] = trial[c]
+                continue
+            if mode == 'keep' or not SINK: continue
+            # how deep the source already sets one stroke into the other says how the pair reads: an overlap
+            # that reads as a join stays as drawn; a corner graze reads as two strokes, and may be parted by
+            # drawing the stem back below notice (nudge)
+            sks = [sk for sk in (_sink(G, c, k, c2 if c == c1 else c1) for c, k in Vs) if sk]
+            if sks:
+                sk = min(sks, key=lambda sk: sk[2])
+                if mode == 'sink':
+                    sinks.append(sk)
+                    for cc, kk in Vs: ext[cc][kk] = None
+                    continue
+                # already a join in the source: left exactly as drawn, its buried corners square. Carrying the
+                # stroke further in would lengthen what shows of it beside the other stroke
+                if sk[3] > KISS_GRAZE: continue
+            if mode != 'nudge': continue
+            # a graze: the stem drawn back by the least that lets its rounded end clear the other stroke
+            need = max(KISS_MIN, gap_f * t)
+            best = None
+            for c, k in Vs:
+                o = c2 if c == c1 else c1
+                if not _sink(G, c, k, o, dd=0.0): continue
+                st = tuple('C' if e else 0 for e in trial[c])
+
+                def gap_at(x):
+                    sk = _sink(G, c, k, o, dd=-x)
+                    inst = [(sk[1][i] + tuple(pp[2:])) if i in sk[1] else pp for i, pp in enumerate(G['inst'][c])]
+                    return _poly(flat_ops(round_contour(inst, st, trial[c]), 16)).distance(rp[o])
+                hi = NUDGE_MAX * G['th'][c]
+                if gap_at(hi) < need: continue
+                lo = 0.0
+                for _ in range(12):
+                    mid = 0.5 * (lo + hi)
+                    if gap_at(mid) >= need: hi = mid
+                    else: lo = mid
+                if best is None or hi < best[0]: best = (hi, c, k, o)
+            if best:
+                x, c, k, o = best
+                sinks.append(_sink(G, c, k, o, dd=-x))
+                NUDGES.append((round(x, 1), round(G['th'][c]), rond, id(G)))
+                for cc in (c1, c2): ext[cc] = trial[cc]
+                PARTS.append((c1, c2))
+            else:
+                STEPS.append((rond, id(G), V1, V2))
+    return sinks
+
+
+def _match_rounding(G, ext, c, k, rond):
+    """rounding for a corner that comes out of hiding, matched to what this master already rounds: the other
+    corner of the same end, mirrored; else the stroke's own outer corners; else the plain formula"""
+    segs = G['segs'][c]; n = len(segs); t = G['th'][c]
+    ok = lambda e: e is not None and e[2] is not None and e[2] > 0
+    for q, edge in _end_edges(segs, k):
+        e = ext[c][q]
+        if ok(e) and G['conv'][c][q] and edge[0] == 'L' and _chord(edge) <= 1.3 * t:
+            return [e[1], e[0], e[3], e[2]]
+    js = [e for q, e in enumerate(ext[c]) if ok(e) and G['A'][c][q] and G['A'][c][q][0] == 'join']
+    if js:
+        e = max(js, key=lambda e: e[0] + e[1]); m = 0.5 * (e[0] + e[1])
+        return [m, m, 0.5 * (e[2] + e[3]), 0.5 * (e[2] + e[3])]
+    return _own_rounding(G, c, k, rond)[0]
+
+
+EVEN = 'A'
+
+
+def _even_ends(G, ext):
+    """the two corners of a stroke end that both show are rounded alike: where one of them is held back by a
+    stroke joining just below it, its twin follows"""
+    if EVEN == 'N': return
+    ink = G['ink']
+    ok = lambda e: e is not None and e[2] is not None and e[2] > 0
+    for ci in ink:
+        segs = G['segs'][ci]; n = len(segs); t = G['th'][ci]; E = ext[ci]
+        O = unary_union([ink[o] for o in ink if o != ci]) if len(ink) > 1 else None
+        def ang(k):
+            d1 = _tan_in(segs[k]); d2 = _tan_out(segs[(k + 1) % n])
+            return math.degrees(math.atan2(d1[0] * d2[1] - d1[1] * d2[0], d1[0] * d2[0] + d1[1] * d2[1]))
+        for i in range(n):
+            j = (i + 1) % n; s_ = segs[j]
+            if s_[0] != 'L' or not (0.5 * t <= _chord(s_) <= 1.3 * t): continue
+            if not (G['conv'][ci][i] and G['conv'][ci][j] and ok(E[i]) and ok(E[j])): continue
+            if abs(ang(i) - ang(j)) > 8: continue
+            if O is not None and min(O.distance(Point(segs[i][-1])), O.distance(Point(segs[j][-1]))) <= 2: continue
+            a, b = E[i], E[j]               # a: [side, end, ..]; b: [end, side, ..]
+            Ai, Aj = G['A'][ci][i], G['A'][ci][j]
+            ki = Ai[0] if Ai else None; kj = Aj[0] if Aj else None
+            # an end whose one corner is a terminal and the other an outer corner: both are the terminal
+            if ki == 'cap' and kj == 'join':
+                E[j] = b = [a[1], a[0], a[3], a[2]]
+            elif kj == 'cap' and ki == 'join':
+                E[i] = a = [b[1], b[0], b[3], b[2]]
+            if ki != kj and 'cap' in (ki, kj):
+                _clamp(G, ci, E); a, b = E[i], E[j]
+                if not (ok(a) and ok(b)): continue
+            if (max(a[1], b[0]) <= 1.05 * min(a[1], b[0]) + 1 and max(a[0], b[1]) <= 1.05 * min(a[0], b[1]) + 1):
+                continue
+            # the corner cut less in both directions is the one held back; its twin takes the twin's own shape,
+            # scaled down until it fits inside it, and the held-back corner takes the same, mirrored
+            sm, bg = (a, b) if a[0] + a[1] < b[0] + b[1] else (b, a)
+            if EVEN == 'A':
+                ss, se = (sm[0], sm[1]) if sm is a else (sm[1], sm[0])      # side, end
+                bs, be = (bg[1], bg[0]) if bg is b else (bg[0], bg[1])
+                f = min(1.0, ss / max(bs, 1e-6), se / max(be, 1e-6))
+                bs *= f; be *= f
+                hs, he = (bg[3], bg[2]) if bg is b else (bg[2], bg[3])
+                if bg is b: b[0], b[1] = be, bs; a[0], a[1], a[2], a[3] = bs, be, hs, he
+                else: a[0], a[1] = bs, be; b[0], b[1], b[2], b[3] = be, bs, he, hs
+            else:
+                tgt = bg[0] if bg is b else bg[1]
+                side = sm[0] if sm is a else sm[1]
+                if EVEN == 'C': tgt = min(tgt, 1.6 * side)
+                if sm is a: a[1] = tgt
+                else: b[0] = tgt
+        _clamp(G, ci, E)
+
+
 def _mix(terms):
     """linear combination of normal corner extents [(weight, [ein, eout, hin, hout])] on lengths; None if any
     term is missing or explicit"""
@@ -1107,6 +1421,8 @@ def build(cp):
     Bold has its own skeleton and takes its rounding from Regular and Black in proportion."""
     Gs = [_analyse_master(cp, u) for _, u in MASTERS]
     E = {}
+    SK = {}
+    PARTS.clear()
     for mi in (0, 1, 3):
         for ri in (1, 2):
             if (mi, ri) == (3, 2): continue
@@ -1116,6 +1432,8 @@ def build(cp):
         for ri in (1, 2):
             _clamp_visible(Gs[mi], E[(mi, ri)])
             _chamfers(Gs[mi], E[(mi, ri)], RONDS[ri])
+            SK[(mi, ri)] = _kiss(Gs[mi], E[(mi, ri)], RONDS[ri])
+            _even_ends(Gs[mi], E[(mi, ri)])
     for ri in (1, 2):
         Eb = _blend(Gs[1], E[(1, ri)], Gs[3], E[(3, ri)], Gs[2], W700)
         # Bold's own geometry decides which corners are merged, hidden or trimmed; the blend only sets how round
@@ -1137,6 +1455,8 @@ def build(cp):
         # corners still sharp that the blended rounding of a neighbour lays bare
         _clamp_visible(Gs[2], Eb)
         _chamfers(Gs[2], Eb, RONDS[ri])
+        SK[(2, ri)] = _kiss(Gs[2], Eb, RONDS[ri])
+        _even_ends(Gs[2], Eb)
         E[(2, ri)] = Eb
     LAST_E.clear(); LAST_E[cp] = (Gs, E)
     res = {}
@@ -1157,9 +1477,17 @@ def build(cp):
                 if e[2] is None or e[2] > 0: st[i] = 'C'
                 elif st[i] == 0: st[i] = 'L'
         struct.append(tuple(st))
+    # a join made for good at ROND 50 is made at ROND 0 too, so the stroke does not grow along the axis. A stem
+    # drawn back is not: square, the graze is the source's own drawing, and drawn back by a rounded end's worth
+    # the two square corners would meet at a point
+    for mi in range(len(MASTERS)): SK[(mi, 0)] = [sk for sk in SK.get((mi, 1)) or [] if sk[2] > 0]
+    LAST_SINKS.clear(); LAST_SINKS.update({k: v for k, v in SK.items() if v})
     out = {}
     for key, (G, ext) in res.items():
-        out[key] = [round_contour(G['inst'][ci], struct[ci], ext.get(ci)) for ci in range(nC)]
+        inst = list(G['inst'])
+        for c, new, *_ in SK.get(key) or []:
+            inst[c] = [(new[i] + tuple(p[2:])) if i in new else p for i, p in enumerate(inst[c])]
+        out[key] = [round_contour(inst[ci], struct[ci], ext.get(ci)) for ci in range(nC)]
     return out
 
 
