@@ -1,0 +1,5 @@
+fonttools[woff]>=4.47
+numpy
+shapely>=2.0
+openstep-plist
+Pillow

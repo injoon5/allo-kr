@@ -1,1 +1,41 @@
-# allo-ko
+# Allo KR
+
+[Allo](https://github.com/joshpuckett/allo) with Hangul: all 11,172 syllables, the 51 compatibility jamo and Korean punctuation, in one variable font with Allo's axes.
+
+| Axis | Range | Hangul |
+| --- | --- | --- |
+| `wght` | 100–900 | Close to the Latin stem through 700; 900 is Pretendard Black, lighter than Latin Black so dense syllables stay open |
+| `ROND` | 0–100 | Allo's terminal and corner rounding on every stroke; inner corners stay sharp |
+| `opsz` | 9–32 | Spacing only |
+
+## Fonts
+
+`fonts/variable/`
+
+- `AlloKRVariable.ttf`, `.woff2`: full set
+- `AlloKRVariable-KSX1001.ttf`, `.woff2`: Latin plus the 2,350 KS X 1001 syllables
+
+```css
+@font-face {
+  font-family: "Allo KR";
+  src: url("AlloKRVariable.woff2") format("woff2");
+  font-weight: 100 900;
+}
+```
+
+## Build
+
+The Hangul is generated from Pretendard's stroke sources and fitted to Allo's metrics, weights and rounding by `tools/`.
+
+```sh
+git clone --depth 1 https://github.com/joshpuckett/allo refs/allo
+git clone --depth 1 https://github.com/orioncactus/pretendard refs/pretendard
+pip install -r requirements.txt
+./build.sh
+```
+
+`tools/audit.py` checks the rounded outlines of every syllable for sharp corners, notches and near-gaps; `tools/verify.py` checks outlines per master; `tools/checkvf.py` compares the built font against the generator; `tools/proof.py` renders proofs.
+
+## License
+
+SIL Open Font License 1.1, see `OFL.txt`. Latin from Allo and Inter; Hangul derived from Pretendard, which is based on Source Han Sans.
