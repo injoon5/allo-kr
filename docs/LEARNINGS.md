@@ -50,6 +50,16 @@ This file records what we learned while we made the Hangul for Allo KR. The text
 2. A full build takes approximately 16 minutes. Test a change on a small set of syllables first.
 3. Run Python with `-I` if it reads files from a downloaded repository. Keep your scripts in a different folder.
 4. The `harfbuzzjs` package cannot read WOFF2. Give the review site the TTF files.
+5. Rebuild all pickles after a change to the generator. The punctuation pickle was old once, and the TTF had old punctuation.
+
+## 6a. OTF (CFF2)
+
+1. Build the Hangul for the OTF from the cubic masters. Do not convert it from the TTF. cu2qu splits each cubic into many quadratic curves. A conversion back keeps all those curves, and the CFF2 table becomes more than twice as large (110 MB, not 48 MB).
+2. A CFF2 blend has one delta for each region of the glyph, also when the delta is zero. Thus, a glyph with many regions is large.
+3. Get the Latin from the Allo TTF. Each run of off-curve points between two on-curve points is one cubic that cu2qu split. cu2qu is linear, so you can calculate the cubic again with least squares. If the result is more than 2.5 units from a run, keep the quadratic pieces of that run.
+4. Reverse the contour direction for CFF. TrueType uses clockwise outer contours. CFF uses counter-clockwise outer contours.
+5. Give the opsz spacing shift to the cubic glyphs too. Without it, the outlines do not move with optical size.
+6. Compare the OTF with the TTF in FreeType at many axis positions. Then compare the two fonts with the generator. Use fine flattening: coarse flattening adds more error than the font has.
 
 ## 7. Review site
 
