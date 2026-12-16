@@ -1,0 +1,7 @@
+node_modules
+.svelte-kit
+build
+static/fonts
+.claude
+skills-lock.json
+.DS_Store

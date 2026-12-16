@@ -1,0 +1,99 @@
+@font-face {
+	font-family: 'Inter Variable';
+	font-style: normal;
+	font-display: swap;
+	font-weight: 100 900;
+	src: url('@fontsource-variable/inter/files/inter-latin-wght-normal.woff2') format('woff2-variations');
+	unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+:root {
+	--font: 'Inter Variable', Inter, system-ui, -apple-system, 'Apple SD Gothic Neo', 'Noto Sans KR', sans-serif;
+	--bg: oklch(0.985 0 0);
+	--surface: oklch(1 0 0);
+	--ink: oklch(0.2 0 0);
+	--ink-2: oklch(0.5 0 0);
+	--ink-3: oklch(0.62 0 0);
+	--line: oklch(0.925 0 0);
+	--hover: oklch(0.2 0 0 / 0.06);
+	--accent: oklch(0.57 0.2 27);
+	--accent-2: oklch(0.6 0.17 250);
+	--ease: cubic-bezier(0.23, 1, 0.32, 1);
+	color-scheme: light;
+}
+
+*,
+*::before,
+*::after {
+	box-sizing: border-box;
+}
+
+html {
+	-webkit-text-size-adjust: 100%;
+	-webkit-font-smoothing: antialiased;
+	-moz-osx-font-smoothing: grayscale;
+	text-rendering: optimizeLegibility;
+}
+
+body {
+	margin: 0;
+	background: var(--bg);
+	color: var(--ink);
+	font: 400 14px/1.45 var(--font);
+	font-optical-sizing: auto;
+	overscroll-behavior: none;
+}
+
+button {
+	font: inherit;
+	color: inherit;
+	background: none;
+	border: 0;
+	padding: 0;
+	cursor: pointer;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 6px;
+	border-radius: 8px;
+	-webkit-tap-highlight-color: transparent;
+	touch-action: manipulation;
+	transition:
+		background-color 120ms ease-out,
+		color 120ms ease-out,
+		transform 120ms ease-out,
+		opacity 120ms ease-out;
+}
+button:active:not(:disabled) {
+	transform: scale(0.97);
+}
+button:disabled {
+	opacity: 0.35;
+	cursor: default;
+}
+@media (hover: hover) {
+	button:hover:not(:disabled) {
+		background: var(--hover);
+	}
+}
+
+:focus-visible {
+	outline: 2px solid var(--accent-2);
+	outline-offset: 2px;
+}
+svg:focus-visible {
+	outline-offset: -2px;
+}
+
+input {
+	font: inherit;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	*,
+	*::before,
+	*::after {
+		animation-duration: 0.01ms !important;
+		transition-duration: 0.01ms !important;
+	}
+}

@@ -36,6 +36,8 @@ pip install -r requirements.txt
 
 `tools/snap.py` measures, per glyph, the axis range in which parted strokes would pinch; `tools/assemble.py` turns it into the `rvrn` feature variations. `tools/audit.py` checks the rounded outlines of every syllable for sharp corners, notches and near-gaps; `tools/verify.py` checks outlines per master; `tools/checkvf.py` compares the built font against the generator; `tools/proof.py` renders proofs; `tools/figs.py` renders the figures of the write-up.
 
+`review/` is a small site for reviewing glyphs in slides and flagging problems for an agent; see its README. Known problems are in [ISSUES.md](ISSUES.md).
+
 ## License
 
 SIL Open Font License 1.1, see `OFL.txt`. Latin from Allo and Inter; Hangul derived from Pretendard, which is based on Source Han Sans.
