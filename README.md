@@ -36,7 +36,7 @@ pip install -r requirements.txt
 
 `tools/snap.py` measures, per glyph, the axis range in which parted strokes would pinch; `tools/assemble.py` turns it into the `rvrn` feature variations. `tools/audit.py` checks the rounded outlines of every syllable for sharp corners, notches and near-gaps; `tools/verify.py` checks outlines per master; `tools/checkvf.py` compares the built font against the generator; `tools/proof.py` renders proofs; `tools/figs.py` renders the figures of the write-up.
 
-`review/` is a small site for reviewing glyphs in slides and flagging problems for an agent; see its README. Known problems are in [ISSUES.md](ISSUES.md).
+`review/` is a small site for reviewing glyphs in slides and flagging problems for an agent; see its README. Known problems are in [ISSUES.md](ISSUES.md), and what we learned is in [docs/LEARNINGS.md](docs/LEARNINGS.md).
 
 ## License
 
