@@ -47,10 +47,32 @@ def d_of(contours, step=24):
     return ''.join(out)
 
 
+def ink(contours, step=24):
+    """what the contours fill under the nonzero rule: a contour wound against the one around it is its counter"""
+    from shapely.geometry import Polygon
+    from shapely.ops import unary_union
+    from shapely.geometry.polygon import LinearRing
+    rings = [kr.flat_ops(c, step) for c in contours if c]
+    P = [Polygon(r).buffer(0) for r in rings]
+    ccw = [LinearRing(r).is_ccw for r in rings]
+    parent = {}
+    for j in range(len(rings)):
+        outs = [i for i in range(len(rings)) if i != j and ccw[i] != ccw[j] and P[i].area > P[j].area and P[i].contains(P[j])]
+        if outs: parent[j] = min(outs, key=lambda i: P[i].area)
+    shapes = []
+    for i in range(len(rings)):
+        if i in parent: continue
+        g = P[i]
+        for j, o in parent.items():
+            if o == i: g = g.difference(P[j])
+        shapes.append(g)
+    return unary_union(shapes)
+
+
 def union_d(contours):
     from shapely.geometry import Polygon
     from shapely.ops import unary_union
-    U = unary_union([Polygon(kr.flat_ops(c, 24)).buffer(0) for c in contours if c])
+    U = ink(contours)
     out = []
     for g in getattr(U, 'geoms', [U]):
         for ring in [g.exterior] + list(g.interiors):
@@ -125,7 +147,7 @@ def pair(ch, key, label_l, label_r, build_l, name, h=260, dx=0, dy=0):
     from shapely.ops import unary_union
     right = kr.build(ord(ch))[key]
     left = build_l()[key]
-    U = lambda g: unary_union([Polygon(kr.flat_ops(c, 24)).buffer(0) for c in g if c])
+    U = ink
     D = U(left).symmetric_difference(U(right))
     big = max(getattr(D, 'geoms', [D]), key=lambda g: g.area)
     cx, cy = big.centroid.x + dx, big.centroid.y + dy
