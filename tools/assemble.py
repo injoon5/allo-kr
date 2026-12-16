@@ -24,8 +24,8 @@ def assemble(pkl, out, extra_empty=()):
     have = set(order)
     cmap_add = {}
     names = []; advd = {}
-    for r in sorted(res, key=lambda r: r['cp']):
-        name = 'uni%04X' % r['cp']
+    joins = {}
+    def add(name, r):
         assert name not in have
         g = buildvf.glyph_from(r)
         g.recalcBounds(glyf)
@@ -33,7 +33,16 @@ def assemble(pkl, out, extra_empty=()):
         hmtx.metrics[name] = (r.get('adv', buildvf.ADV), g.xMin if g.numberOfContours else 0)
         advd[name] = r.get('advd') or [(dict(sup), d) for sup, d in buildvf.OPSZ]
         gvar.variations[name] = [TupleVariation(sup, d) for sup, d in r['tuples']]
-        cmap_add[r['cp']] = name; names.append(name)
+        names.append(name)
+    for r in sorted(res, key=lambda r: r['cp']):
+        name = 'uni%04X' % r['cp']
+        add(name, r)
+        cmap_add[r['cp']] = name
+    for r in sorted(res, key=lambda r: r['cp']):
+        if 'join' not in r: continue
+        name = 'uni%04X' % r['cp']
+        add(name + '.join', r['join'])
+        joins[name] = r['boxes']
     for cp, adv in extra_empty:
         name = 'uni%04X' % cp
         if name in have or cp in cmap_add: continue
@@ -67,6 +76,7 @@ def assemble(pkl, out, extra_empty=()):
     outer = len(vs.VarData) - 1
     for n in names:
         hv.AdvWidthMap.mapping[n] = (outer << 16) | rows.index(sig[n])
+    if joins: add_rvrn(font, joins)
     for t in font['cmap'].tables:
         if t.isUnicode():
             for cp, n in cmap_add.items():
@@ -93,6 +103,55 @@ def assemble(pkl, out, extra_empty=()):
         if s2 != s: rec.string = s2
     font.save(out)
     return len(names)
+
+
+def add_rvrn(font, joins):
+    """rvrn: each glyph shows its .join form inside its boxes ({name: [((wlo, whi), (rlo, rhi))]}, normalized).
+    Only one FeatureVariations record applies at a time, so the axis plane is cut into the cells all the boxes'
+    edges make, each with the set of glyphs swapped in it; neighbouring cells with the same set are merged back."""
+    from fontTools.varLib.featureVars import addFeatureVariationsRaw, buildSubstitutionLookups
+    import math
+    q = 0.08                                        # ROND edges widened outward to steps of 4 user units
+    def widen(lo, hi):
+        lq = round(-1 + math.floor((lo + 1) / q + 1e-6) * q, 4)
+        hq = round(min(1.0, -1 + math.ceil((hi + 1) / q - 1e-6) * q), 4)
+        # never across a master (ROND 50) the band does not reach: there the master's own drawing shows
+        if lq <= 0 < lo: lq = lo
+        if hi < 0 <= hq: hq = hi
+        return lq, hq
+    joins = {n: [(w, widen(*r)) for w, r in bs] for n, bs in joins.items()}
+    ws = sorted({x for bs in joins.values() for (w, r) in bs for x in w})
+    rs = sorted({x for bs in joins.values() for (w, r) in bs for x in r})
+    def inside(b, w0, w1, r0, r1):
+        (a, b_), (c, d) = b
+        return a <= w0 + 1e-9 and w1 <= b_ + 1e-9 and c <= r0 + 1e-9 and r1 <= d + 1e-9
+    cols = []                                       # per wght interval: [(r0, r1, frozenset)]
+    for w0, w1 in zip(ws, ws[1:]):
+        runs = []
+        for r0, r1 in zip(rs, rs[1:]):
+            act = frozenset(n for n, bs in joins.items() if any(inside(b, w0, w1, r0, r1) for b in bs))
+            if runs and runs[-1][2] == act and abs(runs[-1][1] - r0) < 1e-9:
+                runs[-1] = (runs[-1][0], r1, act)
+            else:
+                runs.append((r0, r1, act))
+        cols.append(((w0, w1), [x for x in runs if x[2]]))
+    boxes = []                                      # merge equal runs across neighbouring wght intervals
+    for (w0, w1), runs in cols:
+        for r0, r1, act in runs:
+            for k, (bw, br, ba) in enumerate(boxes):
+                if br == (r0, r1) and ba == act and abs(bw[1] - w0) < 1e-9:
+                    boxes[k] = ((bw[0], w1), br, ba); break
+            else:
+                boxes.append(((w0, w1), (r0, r1), act))
+    gsub = font['GSUB'].table
+    # one lookup per glyph, and each record lists the lookups of the glyphs it swaps: a lookup per distinct set
+    # of glyphs repeated every glyph in every set it is in (344 KB of GSUB, against about a tenth of that)
+    names = sorted(joins)
+    keyed = [((n, n + '.join'),) for n in names]
+    lookups = buildSubstitutionLookups(gsub, keyed)
+    recs = [({'wght': w, 'ROND': r}, sorted(lookups[keyed[names.index(n)]] for n in act)) for w, r, act in boxes]
+    addFeatureVariationsRaw(font, gsub, recs, 'rvrn')
+    print('rvrn: %d glyphs, %d records' % (len(joins), len(recs)))
 
 
 if __name__ == '__main__':

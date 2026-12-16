@@ -5,7 +5,7 @@
 | Axis | Range | Hangul |
 | --- | --- | --- |
 | `wght` | 100–900 | Close to the Latin stem through 700; 900 is Pretendard Black, lighter than Latin Black so dense syllables stay open |
-| `ROND` | 0–100 | Allo's terminal and corner rounding on every stroke; inner corners stay sharp |
+| `ROND` | 0–100 | Allo's terminal and corner rounding on every stroke; inner corners stay sharp. Strokes that only graze part where rounding leaves a clear gap; where they would pinch on the way, `rvrn` shows them joined |
 | `opsz` | 9–32 | Spacing only |
 
 ## Fonts
@@ -34,7 +34,7 @@ pip install -r requirements.txt
 ./build.sh
 ```
 
-`tools/audit.py` checks the rounded outlines of every syllable for sharp corners, notches and near-gaps; `tools/verify.py` checks outlines per master; `tools/checkvf.py` compares the built font against the generator; `tools/proof.py` renders proofs.
+`tools/snap.py` measures, per glyph, the axis range in which parted strokes would pinch; `tools/assemble.py` turns it into the `rvrn` feature variations. `tools/audit.py` checks the rounded outlines of every syllable for sharp corners, notches and near-gaps; `tools/verify.py` checks outlines per master; `tools/checkvf.py` compares the built font against the generator; `tools/proof.py` renders proofs.
 
 ## License
 

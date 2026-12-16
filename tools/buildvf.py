@@ -3,7 +3,7 @@ import sys, os, math, pickle, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import paths
 import numpy as np
-import kr
+import kr, snap
 from fontTools.cu2qu import curves_to_quadratic
 from fontTools.cu2qu.errors import ApproxNotFoundError
 from fontTools.varLib.models import VariationModel
@@ -73,9 +73,34 @@ def tt_masters(masters):
 
 
 def make(cp):
-    """-> dict with the default outline and its variation tuples, or {'error': ...}"""
+    """-> dict with the default outline and its variation tuples, or {'error': ...}. A glyph whose parted strokes
+    would pinch somewhere between the masters also carries its .join form ('join') and the axis boxes it is shown
+    in ('boxes'); see snap.py"""
     try:
         B = kr.build(cp)
+        pairs = sorted(set(kr.PARTS))
+        Gs = kr.LAST_E[cp][0]
+        d = encode(cp, B)
+        if 'error' in d or not pairs: return d
+        th = [[min(G['th'][c1], G['th'][c2]) for G in Gs] for c1, c2 in pairs]
+        bx = snap.boxes(snap.band(B, pairs, th))
+        if not bx: return d
+        kr.KISS_ON = False
+        try:
+            Bj = kr.build(cp)
+        finally:
+            kr.KISS_ON = True
+        j = encode(cp, Bj)
+        if 'error' in j: return {'cp': cp, 'error': 'join: ' + j['error']}
+        d['join'] = j; d['boxes'] = bx
+        return d
+    except Exception as e:
+        return {'cp': cp, 'error': repr(e)[:200]}
+
+
+def encode(cp, B):
+    """masters -> the default outline and its variation tuples"""
+    try:
         flags, ends, co = tt_masters([B[k] for k in ALLKEYS])
     except Exception as e:
         return {'cp': cp, 'error': repr(e)[:200]}
@@ -139,6 +164,7 @@ def run(cps, out, workers=4):
         res = pool.map(make, cps, chunksize=16)
     print('generated', len(res), 'in', round(time.time() - t), 's', flush=True)
     pickle.dump(res, open(out, 'wb'), protocol=4)
+    print('join forms', sum(1 for r in res if 'join' in r), ''.join(chr(r['cp']) for r in res if 'join' in r)[:200])
     bad = [r for r in res if 'error' in r]
     print('errors', len(bad), [(chr(r['cp']), r['error']) for r in bad[:10]])
     ok = [r for r in res if 'error' not in r]
