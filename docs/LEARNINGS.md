@@ -52,7 +52,7 @@ This file records what we learned while we made the Hangul for Allo KR. The text
 4. The `harfbuzzjs` package cannot read WOFF2. Give the review site the TTF files.
 5. Rebuild all pickles after a change to the generator. The punctuation pickle was old once, and the TTF had old punctuation.
 
-## 6a. OTF (CFF2)
+## 7. OTF (CFF2)
 
 1. Build the Hangul for the OTF from the cubic masters. Do not convert it from the TTF. cu2qu splits each cubic into many quadratic curves. A conversion back keeps all those curves, and the CFF2 table becomes more than twice as large (110 MB, not 48 MB).
 2. A CFF2 blend has one delta for each region of the glyph, also when the delta is zero. Thus, a glyph with many regions is large.
@@ -61,7 +61,7 @@ This file records what we learned while we made the Hangul for Allo KR. The text
 5. Give the opsz spacing shift to the cubic glyphs too. Without it, the outlines do not move with optical size.
 6. Compare the OTF with the TTF in FreeType at many axis positions. Then compare the two fonts with the generator. Use fine flattening: coarse flattening adds more error than the font has.
 
-## 7. Review site
+## 8. Review site
 
 1. Show a small number of glyphs on each slide. Four glyphs give a good balance between speed and detail.
 2. Select more glyphs at heavy weights and at the ends of the axes. Most problems occur there.
@@ -70,7 +70,7 @@ This file records what we learned while we made the Hangul for Allo KR. The text
 5. The artifact host does not accept file paths that start with `_`. Set the SvelteKit `appDir` to `app`.
 6. `vite preview` keeps a list of files. Stop it and start it again after each build.
 
-## 8. Errors that we must not make again
+## 9. Errors that we must not make again
 
 1. Do not round the inner corners.
 2. Do not join strokes only because they are near each other.
