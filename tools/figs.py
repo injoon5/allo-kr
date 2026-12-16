@@ -178,6 +178,22 @@ if want('even-ends'):
         finally: kr.EVEN = 'A'
     pair('봅', (3, 2), 'before', 'after', uneven, 'even-ends', h=280, dx=-150, dy=-40)
 
+# 6b. a stroke end resting on the side of another, drawn back
+if want('graze'):
+    def touching():
+        kr.GRAZE_PASS = False
+        try: return kr.build.__wrapped__(ord('쌓'))
+        finally: kr.GRAZE_PASS = True
+    pair('쌓', (3, 1), 'before', 'after', touching, 'graze', h=200)
+
+# 6c. one cap about the stroke's axis on a curved end
+if want('caps'):
+    def corners():
+        kr.TRUE_CAPS = False
+        try: return kr.build.__wrapped__(ord('갔'))
+        finally: kr.TRUE_CAPS = True
+    pair('갔', (1, 2), 'before', 'after', corners, 'caps', h=200)
+
 # 7. one audit flag, zoomed
 if want('audit'):
     import pickle

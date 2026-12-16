@@ -386,7 +386,13 @@ def round_contour(c, st, ext):
         else:
             new[j], B = _trim_start(new[j], min(eout, lb))
             d2 = _tan_out(segs[j]) if segs[j][0] == 'L' or eout < 1e-6 else _tan_out(new[j])
-        if hin is None:
+        if hin is None and hout[0] == 'cap':
+            # a cap's handles: along the side's own tangent where the cut actually lands, or a fixed vector
+            _, l1, v1, l2, v2 = hout
+            c1 = (A[0] + d1[0] * l1, A[1] + d1[1] * l1) if l1 is not None else (A[0] + v1[0], A[1] + v1[1])
+            c2 = (B[0] - d2[0] * l2, B[1] - d2[1] * l2) if l2 is not None else (B[0] + v2[0], B[1] + v2[1])
+            corner[i] = (c1, c2, B)
+        elif hin is None:
             corner[i] = (hout[0], hout[1], B)
         else:
             # handles from how far the cut actually reaches back from the corner (less than asked for when the
@@ -1285,6 +1291,135 @@ def _kiss(G, ext, rond):
     return sinks
 
 
+GRAZE_ON = True
+GRAZE_PASS = True
+GRAZE_LEFT = []    # pinches the graze pass could not part: (rond, id(G), c1, c2, gap, overlap)
+GRAZES = []        # ends drawn back: (draw-back, width, rond, id(G))
+
+
+def _corner_idx(inst):
+    """corner m (the node between segments m and m+1) -> its index in inst"""
+    on = [i for i in range(len(inst)) if inst[i][2] != 'o']
+    N = len(on)
+    return [on[(m + 1) % N] for m in range(N)]
+
+
+def _ends(G, c):
+    """the ends of stroke c: (k, q, end segment index), k and q its two corners, the end a short straight edge"""
+    sg = G['segs'][c]; n = len(sg); t = G['th'][c]; out = []
+    for e in range(n):
+        s = sg[e]
+        if s[0] != 'L' or _chord(s) > 1.6 * t or _chord(s) < 0.3 * t: continue
+        k, q = (e - 1) % n, e
+        if G['conv'][c][k] and G['conv'][c][q]: out.append((k, q, e))
+    return out
+
+
+def _draw_back(G, inst, c, k, q, e, x):
+    """stroke c's end (corners k, q, end segment e) drawn back along its sides by x: the two corners and the handles
+    beside them move together, so the sides keep their tangents. -> {inst index: (x, y)}"""
+    sg = segments(inst); n = len(sg); ci = _corner_idx(inst)
+    us = []
+    moves = {}
+    for m in (k, q):
+        if m == k:          # the side runs into k: segment k, its last handle beside the corner
+            s = sg[k]; d = _tan_in(s); u = (-d[0], -d[1]); h = ci[m] - 1 if s[0] == 'C' else None
+        else:               # the side runs out of q: segment q + 1, its first handle beside the corner
+            s = sg[(q + 1) % n]; u = _tan_out(s); h = (ci[m] + 1) % len(inst) if s[0] == 'C' else None
+        us.append((u, h, m))
+    ux = us[0][0][0] + us[1][0][0]; uy = us[0][0][1] + us[1][0][1]
+    ux, uy = _unit(ux, uy)
+    for u, h, m in us:
+        for i in ([ci[m]] + ([h % len(inst)] if h is not None else [])):
+            moves[i] = (inst[i][0] + ux * x, inst[i][1] + uy * x)
+    return moves
+
+
+def _graze(G, ext, rond, sinks):
+    """strokes the rounding leaves touching at a point or by a sliver, or closer than a clear gap: a stroke end
+    resting on the side of another (the leg of ㅅ against the stem of ㅏ in 쌓), a stem top under the point of ㅆ.
+    The end is drawn back by the least that clears it, at most NUDGE_MAX of its width, as for a kiss. Where the
+    source sets the end solidly into the other stroke, the pair is parted for rvrn, whose .join form (GRAZE_ON
+    off) keeps the end's buried corners square instead. -> sinks, for build"""
+    ink = G['ink']
+    if len(ink) < 2 or rond <= 0 or not GRAZE_PASS: return sinks
+    inst = dict((c, list(G['inst'][c])) for c in ink)
+    for c, new, *_ in sinks:
+        inst[c] = [(new[i] + tuple(p[2:])) if i in new else p for i, p in enumerate(inst[c])]
+
+    def rpoly(c, pts=None):
+        st = tuple('C' if e else 0 for e in ext[c])
+        return _poly(flat_ops(round_contour(pts or inst[c], st, ext[c]), 16))
+    rp = {c: rpoly(c) for c in ink}
+    done = set(PARTS)
+    ids = sorted(ink)
+    for a in range(len(ids)):
+        for b in range(a + 1, len(ids)):
+            ci, cj = ids[a], ids[b]
+            if (ci, cj) in done: continue
+            t = min(G['th'][ci], G['th'][cj])
+            need = max(KISS_MIN, KISS_F * t)
+            P, Q = rp[ci], rp[cj]
+            d = P.distance(Q)
+            if d >= need: continue
+            ov = P.intersection(Q).area if d == 0 else 0.0
+            if ov > 0.02 * t * t: continue
+            pa, pb = nearest_points(P, Q) if d > 0 else (P.intersection(Q).centroid,) * 2
+            if d > 0:
+                rest = [rp[o] for o in ink if o not in (ci, cj)]
+                gapz = LineString([pa, pb]).buffer(0.6).difference(P).difference(Q)
+                if rest: gapz = gapz.difference(unary_union(rest))
+                if gapz.area < 0.3: continue
+            X = Point((pa.x + pb.x) / 2, (pa.y + pb.y) / 2)
+            ov0 = ink[ci].intersection(ink[cj]).area
+            solid = ov0 > 0.02 * t * t
+            if not (GRAZE_ON and KISS_ON):
+                # the .join form: an end set solidly into the other stroke keeps its buried corners square
+                if solid:
+                    for c, o in ((ci, cj), (cj, ci)):
+                        for k in range(len(G['segs'][c])):
+                            if ext[c][k] and ink[o].contains(Point(G['segs'][c][k][-1])) and G['conv'][c][k]:
+                                ext[c][k] = None
+                    for c in (ci, cj): rp[c] = rpoly(c)
+                continue
+            best = None
+            for c, o in ((ci, cj), (cj, ci)):
+                tc = G['th'][c]
+                for k, q, e in _ends(G, c):
+                    seg = LineString([G['segs'][c][k][-1], G['segs'][c][q][-1]])
+                    if seg.distance(X) > 0.6 * tc: continue
+
+                    def gap_at(x):
+                        mv = _draw_back(G, inst[c], c, k, q, e, x)
+                        pts = [(mv[i] + tuple(p[2:])) if i in mv else p for i, p in enumerate(inst[c])]
+                        return rpoly(c, pts).distance(rp[o]), mv
+                    hi = NUDGE_MAX * tc
+                    g, _ = gap_at(hi)
+                    if g < need: continue
+                    lo = 0.0
+                    for _ in range(12):
+                        mid = 0.5 * (lo + hi)
+                        if gap_at(mid)[0] >= need: hi = mid
+                        else: lo = mid
+                    if best is None or hi / tc < best[0] / G['th'][best[1]]: best = (hi, c, gap_at(hi)[1])
+            if best is None:
+                GRAZE_LEFT.append((rond, id(G), ci, cj, round(d, 1), round(ov)))
+                continue
+            x, c, mv = best
+            # the end's own corners keep their places relative to each other: this master's sink for c, merged
+            prev = [s for s in sinks if s[0] == c]
+            if prev:
+                merged = dict(prev[0][1]); merged.update(mv)
+                sinks[sinks.index(prev[0])] = (c, merged, min(prev[0][2], -x), 0.0)
+            else:
+                sinks.append((c, mv, -x, 0.0))
+            inst[c] = [(mv[i] + tuple(p[2:])) if i in mv else p for i, p in enumerate(inst[c])]
+            rp[c] = rpoly(c)
+            GRAZES.append((round(x, 1), round(G['th'][c]), rond, id(G)))
+            if solid: PARTS.append((ci, cj))
+    return sinks
+
+
 def _match_rounding(G, ext, c, k, rond):
     """rounding for a corner that comes out of hiding, matched to what this master already rounds: the other
     corner of the same end, mirrored; else the stroke's own outer corners; else the plain formula"""
@@ -1414,6 +1549,117 @@ def _blend(Ga, Ea, Gb, Eb, G, wb):
     return out
 
 
+TRUE_CAPS = True
+CAPLOG = []
+CAP_CIRCLE = False
+
+
+def _sp(s, t):
+    """point and unit tangent of segment s at parameter t"""
+    if s[0] == 'L':
+        p = (s[1][0] + (s[2][0] - s[1][0]) * t, s[1][1] + (s[2][1] - s[1][1]) * t)
+        return p, _unit(s[2][0] - s[1][0], s[2][1] - s[1][1])
+    P = s[1:]; m = 1 - t
+    d = (3 * m * m * (P[1][0] - P[0][0]) + 6 * m * t * (P[2][0] - P[1][0]) + 3 * t * t * (P[3][0] - P[2][0]),
+         3 * m * m * (P[1][1] - P[0][1]) + 6 * m * t * (P[2][1] - P[1][1]) + 3 * t * t * (P[3][1] - P[2][1]))
+    if math.hypot(*d) < 1e-9: d = (P[3][0] - P[0][0], P[3][1] - P[0][1])
+    return _bez(P, t), _unit(*d)
+
+
+def _line_hit(s, O, n):
+    """parameter of segment s where it crosses the line through O normal to n, nearest O; None if it does not"""
+    f = lambda t: (_sp(s, t)[0][0] - O[0]) * n[0] + (_sp(s, t)[0][1] - O[1]) * n[1]
+    N = 64; best = None
+    prev = f(0.0)
+    for i in range(1, N + 1):
+        t1 = i / N; cur = f(t1)
+        if prev == 0 or prev * cur < 0:
+            lo, hi = (i - 1) / N, t1
+            for _ in range(30):
+                mid = 0.5 * (lo + hi)
+                if f(lo) * f(mid) <= 0: hi = mid
+                else: lo = mid
+            t = 0.5 * (lo + hi); d = math.dist(_sp(s, t)[0], O)
+            if best is None or d < best[1]: best = (t, d)
+        prev = cur
+    return None if best is None else best[0]
+
+
+def _true_caps(G, ext, rond, skip=()):
+    """a stroke end the rounding uses up entirely (ROND 100): one cap, round about the stroke's axis where the cap
+    begins, its apex on the cut. The corners rounded each on its own, against the tangents at the very end, leave a
+    club where the stroke still turns there (the tail of ㄱ, the feet of ㅅ). Ends a flat is left on keep their
+    corners (Black, ROND 50)."""
+    if rond <= 50 or not TRUE_CAPS: return
+    for c in G['ink']:
+        if c in skip: continue
+        sg = G['segs'][c]; n = len(sg); A = G['A'][c]; E = ext[c]
+        if n < 4: continue
+        for e in range(n):
+            k, q = (e - 1) % n, e
+            end = sg[e]
+            if end[0] != 'L': continue
+            ak, aq = A[k], A[q]
+            if not (ak and aq and ak[0] == 'cap' and aq[0] == 'cap' and ak[1] == 'out' and aq[1] == 'in'): continue
+            ek, eq = E[k], E[q]
+            if not (ek and eq and ek[2] is not None and eq[2] is not None and ek[0] > 0 and eq[1] > 0): continue
+            sk = sg[k]; sq = sg[(q + 1) % n]
+            # the sides as round_contour trims them at their far corners first
+            ef, eb = E[(k - 1) % n], E[(q + 1) % n]
+            if ef and ef[1] > 0: sk = _trim_start(sk, min(ef[1], _seg_len(sk)))[0]
+            if eb and eb[0] > 0: sq = _trim_end(sq, min(eb[0], _seg_len(sq)))[0]
+            Vk, Vq = end[1], end[2]
+            tk = _tan_in(sk); tq = _tan_out(sq)
+            if -(tk[0] * tq[0] + tk[1] * tq[1]) < math.cos(math.radians(25)): continue
+            if sk[0] == 'L' and sq[0] == 'L' and abs((Vk[0] - Vq[0]) * tk[0] + (Vk[1] - Vq[1]) * tk[1]) < 0.05 * _chord(end):
+                continue                      # a square end on straight sides: the corners already make the cap
+            cut = _unit(Vq[0] - Vk[0], Vq[1] - Vk[1])
+            ncut = (-cut[1], cut[0])
+
+            def section(tA):
+                """the cross-section starting at sk(tA): (A, tangent, tB, B, tangent, apex, width, axial extent)"""
+                Ap, dA = _sp(sk, tA)
+                tB = _line_hit(sq, Ap, dA)
+                if tB is None: return None
+                Bp, dB = _sp(sq, tB)
+                w = math.dist(Ap, Bp)
+                fwd = _unit(dA[0] - dB[0], dA[1] - dB[1])
+                C0 = ((Ap[0] + Bp[0]) / 2, (Ap[1] + Bp[1]) / 2)
+                den = fwd[0] * ncut[0] + fwd[1] * ncut[1]
+                if abs(den) < 1e-6: return None
+                x = ((Vk[0] - C0[0]) * ncut[0] + (Vk[1] - C0[1]) * ncut[1]) / den
+                M = (C0[0] + fwd[0] * x, C0[1] + fwd[1] * x)
+                return Ap, dA, tB, Bp, dB, M, w, x, fwd
+            # the station: where the axial extent of the cap is what a square end of that width gets
+            lo, hi = 1.0, 0.0
+            ok = None
+            for _ in range(28):
+                mid = 0.5 * (lo + hi)
+                S = section(mid)
+                if S is None: lo = mid; continue
+                al, ac, ha, hc = _cap_params(S[6], rond)
+                if S[7] < al: lo = mid
+                else: hi = mid; ok = S
+            S = ok
+            if S is None: continue
+            Ap, dA, tB, Bp, dB, M, w, X, fwd = S
+            al, ac, ha, hc = _cap_params(w, rond)
+            if ac < 0.48 * w: continue
+            u = (M[0] - Vk[0]) * cut[0] + (M[1] - Vk[1]) * cut[1]
+            L = _chord(end)
+            if not (0.15 * L < u < 0.85 * L): continue
+            ein_k = math.dist(Ap, Vk) if sk[0] == 'L' else (1.0 - hi) * _arc(sk)
+            eout_q = math.dist(Bp, Vq) if sq[0] == 'L' else tB * _arc(sq)
+            if ein_k > 0.95 * _seg_len(sk) or eout_q > 0.95 * _seg_len(sq): continue
+            perp = (-fwd[1], fwd[0])
+            sgn = 1.0 if (Vk[0] - M[0]) * perp[0] + (Vk[1] - M[1]) * perp[1] > 0 else -1.0
+            pk = (perp[0] * sgn, perp[1] * sgn)
+            hl = hc * w / 2; hx = ha * X
+            CAPLOG.append((id(G), c, Ap, Bp, M))
+            E[k] = [ein_k, u, None, ('cap', hx, None, None, (pk[0] * hl, pk[1] * hl))]
+            E[q] = [L - u, eout_q, None, ('cap', None, (-pk[0] * hl, -pk[1] * hl), hx, None)]
+
+
 @functools.lru_cache(2048)
 def build(cp):
     """-> {(master index, rond index): contours as ops}; one point structure for all of them.
@@ -1435,6 +1681,7 @@ def build(cp):
             _chamfers(Gs[mi], E[(mi, ri)], RONDS[ri])
             SK[(mi, ri)] = _kiss(Gs[mi], E[(mi, ri)], RONDS[ri])
             _even_ends(Gs[mi], E[(mi, ri)])
+            _graze(Gs[mi], E[(mi, ri)], RONDS[ri], SK[(mi, ri)])
     for ri in (1, 2):
         Eb = _blend(Gs[1], E[(1, ri)], Gs[3], E[(3, ri)], Gs[2], W700)
         # Bold's own geometry decides which corners are merged, hidden or trimmed; the blend only sets how round
@@ -1458,7 +1705,10 @@ def build(cp):
         _chamfers(Gs[2], Eb, RONDS[ri])
         SK[(2, ri)] = _kiss(Gs[2], Eb, RONDS[ri])
         _even_ends(Gs[2], Eb)
+        _graze(Gs[2], Eb, RONDS[ri], SK[(2, ri)])
         E[(2, ri)] = Eb
+    for mi in (0, 1, 2):
+        _true_caps(Gs[mi], E[(mi, 2)], RONDS[2], skip={sk[0] for sk in SK.get((mi, 2)) or []})
     LAST_E.clear(); LAST_E[cp] = (Gs, E)
     res = {}
     for mi in range(len(MASTERS)):
