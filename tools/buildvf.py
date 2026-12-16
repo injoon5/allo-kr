@@ -78,7 +78,7 @@ def make(cp):
     in ('boxes'); see snap.py"""
     try:
         B = kr.build(cp)
-        pairs = sorted(set(kr.PARTS))
+        pairs = kr.PARTS_OF.get(cp, [])
         Gs = kr.LAST_E[cp][0]
         d = encode(cp, B)
         if 'error' in d or not pairs: return d
@@ -87,7 +87,7 @@ def make(cp):
         if not bx: return d
         kr.KISS_ON = False
         try:
-            Bj = kr.build(cp)
+            Bj = kr.build.__wrapped__(cp)          # not the memoised default
         finally:
             kr.KISS_ON = True
         j = encode(cp, Bj)

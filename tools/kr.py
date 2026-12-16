@@ -1053,6 +1053,7 @@ KISS_GRAZE = 0.16   # source overlap, as a share of the stroke it rests in, belo
 KISS_BOX = 1.6
 KISS_ON = True     # off: no kiss pass at all, every corner-to-corner pair joined with square corners (the .join glyphs)
 PARTS = []         # pairs the kiss pass parted, in this build: (c1, c2)
+PARTS_OF = {}      # the same per code point, kept beside build's memo
 END_SHORT = False
 
 
@@ -1482,6 +1483,7 @@ def build(cp):
     # the two square corners would meet at a point
     for mi in range(len(MASTERS)): SK[(mi, 0)] = [sk for sk in SK.get((mi, 1)) or [] if sk[2] > 0]
     LAST_SINKS.clear(); LAST_SINKS.update({k: v for k, v in SK.items() if v})
+    if KISS_ON: PARTS_OF[cp] = sorted(set(PARTS))
     out = {}
     for key, (G, ext) in res.items():
         inst = list(G['inst'])

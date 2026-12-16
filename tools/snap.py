@@ -52,32 +52,49 @@ def _need(th, wn):
     return max(kr.KISS_MIN, kr.KISS_F * t)
 
 
+def _corners(wn, r):
+    """the masters an outline at (wn, r) is interpolated from: (wght index, ROND index)"""
+    ws = [i for i, w in enumerate(WN) if abs(w - wn) < 1e-6]
+    if not ws:
+        i = max(k for k in range(3) if WN[k] < wn); ws = [i, i + 1]
+    rs = [r // 50] if r % 50 == 0 else [r // 50, r // 50 + 1]
+    return [(i, j) for i in ws for j in rs]
+
+
 def band(B, pairs, th):
-    """-> [(wn, r_lo, r_hi)] per wght sample: the ROND range (user units) where any pair is mid-way, or None"""
+    """-> [(wn, [(r_lo, r_hi), ...])] per wght sample: the ROND ranges (user units) where any pair is mid-way.
+    A pair can only pinch between masters at least one of which parts it; at a master itself it is as designed."""
     out = []
     for wn in SAMPLES:
-        lo, hi = None, None
+        bads = set()
         for (c1, c2), tp in zip(pairs, th):
+            parted = {(i, j) for i in range(4) for j in range(3)
+                      if _poly(B[(i, j)][c1]).distance(_poly(B[(i, j)][c2])) >= 0.75 * max(kr.KISS_MIN, kr.KISS_F * tp[i])}
             P0, Q0 = _poly(_interp(B, c1, wn, 0)), _poly(_interp(B, c2, wn, 0))
             ov0 = P0.intersection(Q0).area
             need = 0.75 * _need(tp, wn)
             for r in range(RSTEP, 101, RSTEP):
+                cs = _corners(wn, r)
+                if len(cs) == 1 or not parted & set(cs): continue
                 P, Q = _poly(_interp(B, c1, wn, r)), _poly(_interp(B, c2, wn, r))
                 if P.intersects(Q):
                     bad = P.intersection(Q).area < 0.5 * ov0
                 else:
                     bad = P.distance(Q) < need
-                if bad:
-                    lo = r - RSTEP if lo is None else min(lo, r - RSTEP)
-                    hi = r if hi is None else max(hi, r)
-        out.append((wn, lo, hi))
+                if bad: bads.add(r)
+        runs = []                                   # each bad r stands for half a step either side
+        h = RSTEP / 2
+        for r in sorted(bads):
+            if runs and runs[-1][1] == r - h: runs[-1][1] = r + h
+            else: runs.append([max(0, r - h), min(100, r + h)])
+        out.append((wn, [tuple(x) for x in runs]))
     return out
 
 
 def analyse(cp):
     """-> (pairs, band) for a glyph the kiss pass parts somewhere, else None; leaves kr.KISS_ON as it found it"""
     B = kr.build(cp)
-    pairs = sorted(set(kr.PARTS))
+    pairs = kr.PARTS_OF.get(cp, [])
     if not pairs: return None
     Gs = kr.LAST_E[cp][0]
     th = [[min(G['th'][c1], G['th'][c2]) for G in Gs] for c1, c2 in pairs]
@@ -85,19 +102,19 @@ def analyse(cp):
 
 
 def boxes(bd):
-    """band samples -> condition boxes [((wlo, whi), (rlo, rhi))] in normalized coordinates: each sample's band
-    holds halfway to its neighbours"""
+    """band samples -> condition boxes [((wlo, whi), (rlo, rhi))] in normalized coordinates: each sample's ranges
+    hold halfway to its neighbours"""
     out = []
-    for k, (wn, lo, hi) in enumerate(bd):
-        if lo is None: continue
+    for k, (wn, runs) in enumerate(bd):
         a = -1.0 if k == 0 else (bd[k - 1][0] + wn) / 2
         b = 1.0 if k == len(bd) - 1 else (wn + bd[k + 1][0]) / 2
-        w = (round(a, 4), round(b, 4))
-        out.append((w, (round((lo - 50) / 50, 4), round((hi - 50) / 50, 4))))
+        for lo, hi in runs:
+            out.append(((round(a, 4), round(b, 4)), (round((lo - 50) / 50, 4), round((hi - 50) / 50, 4))))
     merged = []
     for b in out:
-        if merged and merged[-1][1] == b[1] and abs(merged[-1][0][1] - b[0][0]) < 1e-6:
-            merged[-1] = ((merged[-1][0][0], b[0][1]), b[1])
+        for i, m in enumerate(merged):
+            if m[1] == b[1] and abs(m[0][1] - b[0][0]) < 1e-6:
+                merged[i] = ((m[0][0], b[0][1]), b[1]); break
         else:
             merged.append(b)
     return merged
@@ -109,5 +126,5 @@ if __name__ == '__main__':
         if not res: print(ch, 'no parts'); continue
         B, pairs, bd = res
         print(ch, pairs)
-        for wn, lo, hi in bd[::4]: print('   wn %+.2f  ROND %s..%s' % (wn, lo, hi))
+        for wn, runs in bd[::4]: print('   wn %+.2f  ROND %s' % (wn, runs))
         print('   boxes', boxes(bd))

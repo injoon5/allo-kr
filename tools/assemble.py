@@ -115,9 +115,10 @@ def add_rvrn(font, joins):
     def widen(lo, hi):
         lq = round(-1 + math.floor((lo + 1) / q + 1e-6) * q, 4)
         hq = round(min(1.0, -1 + math.ceil((hi + 1) / q - 1e-6) * q), 4)
-        # never across a master (ROND 50) the band does not reach: there the master's own drawing shows
-        if lq <= 0 < lo: lq = lo
-        if hi < 0 <= hq: hq = hi
+        # never across a master (ROND 0, 50, 100) the band does not reach: there the master's own drawing shows
+        for m in (-1.0, 0.0, 1.0):
+            if lq <= m < lo: lq = lo
+            if hi < m <= hq: hq = hi
         return lq, hq
     joins = {n: [(w, widen(*r)) for w, r in bs] for n, bs in joins.items()}
     ws = sorted({x for bs in joins.values() for (w, r) in bs for x in w})

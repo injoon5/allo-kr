@@ -7,7 +7,7 @@ from multiprocessing import Pool
 
 def one(cp):
     B = kr.build(cp)
-    pairs = sorted(set(kr.PARTS))
+    pairs = kr.PARTS_OF.get(cp, [])
     Gs = kr.LAST_E[cp][0]
     th = [[min(G['th'][c1], G['th'][c2]) for G in Gs] for c1, c2 in pairs]
     return cp, snap.boxes(snap.band(B, pairs, th))
@@ -18,6 +18,8 @@ if __name__ == '__main__':
     cps = [r['cp'] for r in res if 'join' in r]
     with Pool(4) as p: new = dict(p.map(one, cps, chunksize=4))
     for r in res:
-        if r.get('cp') in new: r['boxes'] = new[r['cp']]
+        if r.get('cp') not in new: continue
+        if new[r['cp']]: r['boxes'] = new[r['cp']]
+        else: r.pop('boxes', None); r.pop('join', None)
     pickle.dump(res, open(sys.argv[1], 'wb'), protocol=4)
     print('reboxed', len(new), 'empty now', sum(1 for v in new.values() if not v))
